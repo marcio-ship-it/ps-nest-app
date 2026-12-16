@@ -175,13 +175,13 @@ details.adv .row3{grid-template-columns:repeat(2,minmax(0,1fr))}details.adv .row
 <body>
 <script>
 // Shared browser build: every /api/* request goes to a web worker running the Python engine
-// (Pyodide) instead of a server.  Built 20261123-134614 from nest/ui.html by scripts/build-web.py.
+// (Pyodide) instead of a server.  Built 20261217-092329 from nest/ui.html by scripts/build-web.py.
 (()=>{
 const bar=document.createElement('div');bar.id='enginebar';bar.textContent='Loading the nesting engine (first visit downloads about 15 MB; later visits are quick)…';
 document.body.prepend(bar);
 window.PSNEST_WEB=true;   // tells the page that Stop restarts the engine here (see stopWorker)
 const pending=new Map();let seq=0,worker,ready,readyResolve,progress=null;
-function startWorker(){worker=new Worker('worker.js?v=20261123-134614',{type:'module'});ready=new Promise(r=>{readyResolve=r;});
+function startWorker(){worker=new Worker('worker.js?v=20261217-092329',{type:'module'});ready=new Promise(r=>{readyResolve=r;});
 worker.onmessage=e=>{const m=typeof e.data==='string'?JSON.parse(e.data):e.data;   // strings: live progress posted by Python
   if(m.type==='progress'){progress=m;return;}
   if(m.type==='status'){bar.textContent=m.text;return;}
@@ -775,19 +775,31 @@ async function doNest(){clearMsgs();if(!$('#product').value){const t='Choose the
     mode:$('#mode').value,rot_step:$('#rot_step').value,offcut:selectedOffcut(),policy:$('#policy').value,time:TIMES[+$('#time').value][0],
     edge_sides:{l:$('#edge_l').value,r:$('#edge_r').value,b:$('#edge_b').value,t:$('#edge_t').value},stock:stockRows(),pins:PINS,run_id,...keptAcks()};
   const sent=formSnapshot();const before=CURRENT?{form:FORM_OF_CURRENT||sent,result:CURRENT}:null;
-  try{const r=await api('/api/nest',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});if(stable(formSnapshot())!==stable(sent)){$('#results').style.display='none';$('#empty').style.display='';msg('warn','The form changed while nesting. This returned layout was not opened or made downloadable. Press Nest again for the current settings.');return;}if(before){UNDO.push(before);if(UNDO.length>10)UNDO.shift();}CURRENT=r;CUSTOM_CUTS=Object.fromEntries(r.sheets.flatMap((s,i)=>s.custom_cuts==null?[]:[[String(i),s.custom_cuts]]));FORM_OF_CURRENT={...sent,custom_cuts:cutClone(CUSTOM_CUTS)};if(body.custom_material){try{localStorage.setItem('psnest.customMaterial',JSON.stringify(body.custom_material));}catch(e){}}saveSettings();rememberQty();render(r);loadProjects();}
+  try{const r=await api('/api/nest',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});if(stable(formSnapshot())!==stable(sent)){$('#results').style.display='none';$('#empty').style.display='';msg('warn','The form changed while nesting. This returned layout was not opened or made downloadable. Press Nest again for the current settings.');return;}if(before){UNDO.push(before);if(UNDO.length>10)UNDO.shift();}CURRENT=r;CUSTOM_CUTS=Object.fromEntries(r.sheets.flatMap((s,i)=>s.custom_cuts==null?[]:[[String(i),s.custom_cuts]]));FORM_OF_CURRENT={...sent,custom_cuts:cutClone(CUSTOM_CUTS)};if(body.custom_material){try{localStorage.setItem('psnest.customMaterial',JSON.stringify(body.custom_material));}catch(e){}}saveSettings();rememberQty();render(r);autoSheet(r);loadProjects();}
   catch(e){msg('err',e.message);CURRENT=null;$('#results').style.display='none';$('#empty').style.display='';msg('warn',e.message.startsWith('Stopped')?'The previous result was cleared. Nest again when you are ready.':'The previous result was cleared so a stale file cannot be downloaded. Fix the error and nest again.');}
   finally{clearInterval(timer);RUN=null;stop.style.display='none';st.style.display='none';btn.disabled=false;btn.textContent='Nest';}}
 
-async function download(jid,kind,label,btn){
+// Only new results get an automatic copy. Rendering a saved project or undo never downloads.
+function autoSheet(result){
+  const btn=$('#downloads').querySelector('[data-k="production-sheet"]');
+  if(btn)void download(result.job_id,'production-sheet','Internal workshop PDF',btn,result);
+}
+async function download(jid,kind,label,btn,auto=null){
+  const stale=()=>auto&&(CURRENT!==auto||!btn.isConnected||$('#results').style.display==='none');
   // Fetch the file ourselves so a server error becomes a message in the page, not a broken download.
   const was=btn.textContent;btn.disabled=true;btn.textContent='Preparing…';
   try{const res=await fetch(`/api/job/${jid}/${kind}`);
     if(!res.ok){const j=await res.json().catch(()=>({}));const e=new Error(j.error||('HTTP '+res.status));e.status=res.status;throw e;}
     const blob=await res.blob();const cd=res.headers.get('Content-Disposition')||'';const m=/filename="([^"]+)"/.exec(cd);const name=m?m[1]:`${jid}-${kind}`;
+    if(stale())return;
+    if(kind==='production-sheet'&&await blob.slice(0,5).text()!=='%PDF-')throw new Error('Invalid workshop PDF');
+    if(stale())return;
     const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=name;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),60000);
+    if(auto){msg('ok',`Internal workshop PDF sent to Downloads. If blocked, click Production sheet (A4). Keep it separate from client proofs.`);return;}
     msg('ok',`${label}: ${name} (${(blob.size/1024).toFixed(0)} KB) sent to your browser downloads. If it did not appear, download one file at a time - browsers block several quick downloads from one page.`);}
-  catch(e){msg('err',`${label}: ${e.message}`);
+  catch(e){if(stale())return;
+    if(auto){msg('err',`Internal PDF download failed. Click Production sheet (A4) to retry. ${e.message}`);return;}
+    msg('err',`${label}: ${e.message}`);
     if(e.status===404){CURRENT=null;$('#results').style.display='none';$('#empty').style.display='';}}
   finally{btn.disabled=false;btn.textContent=was;}}
 
@@ -808,7 +820,7 @@ function renderHold(r){const box=$('#holdBox'),g=r.guard||{},list=g.held||[];box
     item.querySelector('.ksave').onclick=async e=>{const b=e.currentTarget,ack={reason:item.querySelector('.kreason').value,note:item.querySelector('.knote').value.trim(),by:item.querySelector('.kby').value.trim()};say('');
       if(!ack.reason){say('Choose the reason.');return;}if(ack.note.length<8){say('Write a few words saying what exactly requires it.');return;}if(!ack.by){say('Give your name.');return;}
       b.disabled=true;try{const res=await api(`/api/job/${r.job_id}/acknowledge`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({check:c,...ack})});
-        const key=keptKey(FORM_OF_CURRENT||formSnapshot());if(KEPT.key!==key)KEPT={key};KEPT[c]=ack;const typed=[...box.querySelectorAll('.item')].filter(i=>i!==item).map(i=>[i.dataset.check,i.querySelector('.kreason').value,i.querySelector('.kby').value,i.querySelector('.knote').value]);clearMsgs();CURRENT=res;render(res);typed.forEach(([k,kr,kb,kn])=>{const i=[...box.querySelectorAll('.item')].find(x=>x.dataset.check===k);if(!i)return;i.querySelector('.kreason').value=kr;i.querySelector('.kby').value=kb||ack.by;i.querySelector('.knote').value=kn;const d=i.querySelector('details');if(d)d.open=true;});msg('ok',(res.hold?'Reason recorded. One more point is still held: see the red box.':'Reason recorded on the job. The machine files are released.'));}
+        const key=keptKey(FORM_OF_CURRENT||formSnapshot());if(KEPT.key!==key)KEPT={key};KEPT[c]=ack;const typed=[...box.querySelectorAll('.item')].filter(i=>i!==item).map(i=>[i.dataset.check,i.querySelector('.kreason').value,i.querySelector('.kby').value,i.querySelector('.knote').value]);clearMsgs();CURRENT=res;render(res);if(!res.hold)autoSheet(res);typed.forEach(([k,kr,kb,kn])=>{const i=[...box.querySelectorAll('.item')].find(x=>x.dataset.check===k);if(!i)return;i.querySelector('.kreason').value=kr;i.querySelector('.kby').value=kb||ack.by;i.querySelector('.knote').value=kn;const d=i.querySelector('details');if(d)d.open=true;});msg('ok',(res.hold?'Reason recorded. One more point is still held: see the red box.':'Reason recorded on the job. The machine files are released.'));}
       catch(err){say(err.message);}finally{b.disabled=false;}};});
   if(typeof LANG!=='undefined'&&LANG==='pt')applyLang('pt');}
 
@@ -865,8 +877,9 @@ function render(r){$('#empty').style.display='none';$('#results').style.display=
   if(corel){dl.splice(1,0,['corel-cut','Corel cut EPS']);if(kinds)kinds.add('corel-cut');}
   if(r.orders&&r.orders.length){dl.splice(0,0,['worksheet','Production worksheet + nesting'],['production','Production package by material'],['packing','Project sorting checklist']);if(kinds){kinds.add('packing');kinds.add('worksheet');kinds.add('production');}msg('warn',r.packing_instruction);}
   if(r.back_print&&!roll){const i=dl.findIndex(([k])=>k==='print-files');dl.splice(i+1,0,['print-back-files','Back print files (1 per sheet, zip)']);}   // double-sided: the back is written from the same nest
+  dl.unshift(['production-sheet','Production sheet (A4)']);if(kinds)kinds.add('production-sheet');
   const dlv=dl.filter(([k])=>!heldKinds.has(k)&&!((frontOf(k)==='print-files'||frontOf(k)==='print')&&r.print_blocked)&&!((k==='cut-files'||k==='cut'||k==='corel-cut')&&r.cut_blocked)&&(!kinds||kinds.has(frontOf(k))));
-  const short={'worksheet':'Production worksheet + nesting','production':'Production package by material','packing':'Project sorting checklist','dxf':'Cutting DXF','dxf-labels':'DXF with part labels','print-files':r.back_print?'Print files - FRONT':'Print files','print-back-files':'Print files - BACK','cut-files':'Cut files','layout':'Layout sheet (A4)','report':'Report (JSON)','all':'Download all files (zip)','print':printL,'cut':'Cut PDF (CutContour)','corel-cut':'Corel cut EPS'};
+  const short={'production-sheet':'Production sheet (A4)','worksheet':'Production worksheet + nesting','production':'Production package by material','packing':'Project sorting checklist','dxf':'Cutting DXF','dxf-labels':'DXF with part labels','print-files':r.back_print?'Print files - FRONT':'Print files','print-back-files':'Print files - BACK','cut-files':'Cut files','layout':'Layout sheet (A4)','report':'Report (JSON)','all':'Download all files (zip)','print':printL,'cut':'Cut PDF (CutContour)','corel-cut':'Corel cut EPS'};
   const minor=new Set(['dxf-labels','report']);
   $('#downloads').innerHTML=dlv.filter(([k])=>k==='all').map(([k,l])=>`<button class="main" data-k="${k}" data-l="${l}">${short[k]}</button>`).join('')
     +dlv.filter(([k])=>k!=='all'&&!minor.has(k)).map(([k,l])=>`<button class="ghost small" data-k="${k}" data-l="${l}">${short[k]}</button>`).join('')
@@ -933,7 +946,7 @@ function cutOpen(r,si){if(!CURRENT||CURRENT.job_id!==r.job_id)return;const sheet
  $('#cutDelete').onclick=()=>{if(e.selected<0)return;cutRemember();e.paths.splice(e.selected,1);e.selected=-1;e.auto=false;cutCheck();};
  $('#cutReset').onclick=()=>{cutRemember();e.paths=cutClone(sheet.automatic_cuts_mm||[]);e.auto=true;e.drawing=null;e.selected=-1;cutCheck();};
  $('#cutPointAdd').onclick=()=>{const x=Number($('#cutX').value),y=Number($('#cutY').value);if(!Number.isFinite(x)||!Number.isFinite(y)||x<0||y<0||x>sheet.sheet_mm[0]||y>sheet.sheet_mm[1]){cutStatus('Enter coordinates inside this sheet.');return;}if(!e.drawing)e.drawing=[];cutAddPoint([x,y]);};
- $('#cutSave').onclick=async()=>{if(!e.valid||e.drawing)return;e.busy=true;const controls=[...dlg.querySelectorAll('button')];controls.forEach(b=>b.disabled=true);try{const updated=await api('/api/job/'+r.job_id+'/separation-cuts',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({cuts:{[si]:e.auto?null:e.paths}})});UNDO.push({form:FORM_OF_CURRENT||formSnapshot(),result:r});CUSTOM_CUTS=Object.fromEntries(updated.sheets.flatMap((s,i)=>s.custom_cuts==null?[]:[[String(i),s.custom_cuts]]));CURRENT=updated;$('#offcut_enabled').checked=true;syncOffcut();FORM_OF_CURRENT={...(FORM_OF_CURRENT||formSnapshot()),custom_cuts:cutClone(CUSTOM_CUTS),settings:{...(FORM_OF_CURRENT?.settings||settingsSnapshot()),offcut_enabled:true}};CUT_EDITOR=null;dlg.close();clearMsgs();render(updated);loadProjects();msg('ok','Separation cuts saved. Downloads now use these paths.');}catch(err){cutStatus(err.message);}finally{e.busy=false;controls.forEach(b=>b.disabled=false);if(CUT_EDITOR)cutCheck();}};
+ $('#cutSave').onclick=async()=>{if(!e.valid||e.drawing)return;e.busy=true;const controls=[...dlg.querySelectorAll('button')];controls.forEach(b=>b.disabled=true);try{const updated=await api('/api/job/'+r.job_id+'/separation-cuts',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({cuts:{[si]:e.auto?null:e.paths}})});UNDO.push({form:FORM_OF_CURRENT||formSnapshot(),result:r});CUSTOM_CUTS=Object.fromEntries(updated.sheets.flatMap((s,i)=>s.custom_cuts==null?[]:[[String(i),s.custom_cuts]]));CURRENT=updated;$('#offcut_enabled').checked=true;syncOffcut();FORM_OF_CURRENT={...(FORM_OF_CURRENT||formSnapshot()),custom_cuts:cutClone(CUSTOM_CUTS),settings:{...(FORM_OF_CURRENT?.settings||settingsSnapshot()),offcut_enabled:true}};CUT_EDITOR=null;dlg.close();clearMsgs();render(updated);autoSheet(updated);loadProjects();msg('ok','Separation cuts saved. Downloads now use these paths.');}catch(err){cutStatus(err.message);}finally{e.busy=false;controls.forEach(b=>b.disabled=false);if(CUT_EDITOR)cutCheck();}};
  $('#cutCancel').onclick=()=>{if(!e.busy){CUT_EDITOR=null;dlg.close();}};dlg.oncancel=ev=>{if(e.busy)ev.preventDefault();else CUT_EDITOR=null;};cutCheck();
 }
 
